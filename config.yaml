@@ -1,0 +1,32 @@
+# config.yaml
+seed: 42
+
+data:
+  documents_path: ./data/mini_documents.jsonl
+  questions_path:
+    - ./data/dev/mini_dev.json
+    - ./data/test/test.json 
+  embeddings_path: ./data/id_to_embedding.npz
+
+index:
+  output_dir: ./artifacts/index
+  faiss_index_path: ./artifacts/index/faiss.index
+  faiss_ids_path: ./artifacts/index/faiss_ids.json
+
+run:
+  # retrieval
+  retrieval_depth: 200      
+  hybrid_rrf_k: 60         
+  classification_top_k: 40 
+  max_queries: 12
+
+  # models
+  embedding_model: togethercomputer/m2-bert-80M-32k-retrieval
+  #llm_model: mistralai/Mistral-7B-Instruct-v0.1 
+  llm_model: Qwen/Qwen2.5-7B-Instruct-Turbo
+  
+  # supports
+  supports_k: 100
+
+  # output
+  output_csv: artifacts/submission_js.csv
