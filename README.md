@@ -1,94 +1,176 @@
-[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/JG5U42VD)
-# MAS for Automatic Survey
+# Multi-Agent LLM Pipeline for Automatic Survey Inference
 
-**Submission CSV header (exact):**
+This project predicts survey response distributions and supporting document IDs from a corpus of Reddit-style documents.
 
-```
+The pipeline combines:
+- sparse retrieval (Whoosh BM25),
+- optional dense retrieval (FAISS over precomputed embeddings),
+- multi-agent LLM steps (query planning, reranking, stance classification, calibration),
+- CSV generation for submission/evaluation.
+
+## What the pipeline does
+
+For each question, the system:
+1. Generates search queries.
+2. Retrieves candidate documents (sparse + optional dense hybrid).
+3. Reranks retrieved documents.
+4. Classifies document stance against survey options.
+5. Calibrates final option probabilities.
+6. Produces support document IDs.
+
+Output is written as a CSV with header:
+
+```csv
 question,distribution,supports
-````
-
-- **`distribution`** — JSON object (single CSV cell) mapping the **exact option strings** to probabilities that **sum to 1.0 ± 1e-6**.  
-- **`supports`** — JSON array (single CSV cell) of document IDs.
-
-> **Note:** On the full competition you must output **exactly 100 unique** supports per question (deduplicated, deterministic). On the mini set you may have fewer.
-
----
-
-## Quick start (Python 3.9, CPU)
-
-```bash
-python3.9 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-````
-
-Edit `config.yaml` if needed, then:
-
-```bash
-# 1) Build (validate / prepare artifacts)
-python -m index.build config.yaml --api_key dummy_api
-
-# 2) Run (write the CSV submission)
-python -m mas_survey.run --config config.yaml --api_key dummy_api
 ```
 
-**Output:** `./artifacts/submission_js.csv`
+- `distribution`: JSON object mapping exact option strings to probabilities.
+- `supports`: JSON array of document IDs.
 
----
+## Project structure
 
-## File layout
-
-```
+```text
 .
+├── artifacts/
+│   ├── prediction_csv/
+│   └── score_screenshots/
 ├── data/
+│   ├── dev/
 │   ├── mini_documents.jsonl
-│   └── dev/mini_dev.json
-├── config.yaml
-├── requirements.txt
+│   ├── ir_probe_set_15.jsonl
+│   └── classifier_probe_set_15.jsonl
 ├── index/
 │   └── build.py
-└── mas_survey/
-    └── run.py
+├── mas_survey/
+│   ├── agents.py
+│   └── run.py
+├── config.yaml
+├── eval_local.py
+├── run_intrinsic_eval.py
+└── requirements.txt
 ```
 
-You provide the data files (mini or full):
+## Requirements
 
-* `data/mini_documents.jsonl` — one JSON per line with fields like `"id"`, `"title"`, `"description"`, `"post_content"`, `"content"`, …
-* `data/dev/mini_dev.json` — a single JSON object keyed by the **full question string**; each value has a `distribution` stub (option keys with zeros) and an empty `supports` list.
-* Full `documents.jsonl` (and embeddings) are on the Kaggle dataset;  
-  they are **too large for this repo**.  
-  **Do not commit large artifacts** (keep repo size <10 MB).  
-  Always add them to `.gitignore`.
+- Python 3.9+ (recommended: 3.9)
+- CPU-only environment
+- Optional Together API key for LLM-backed stages
 
----
+Install dependencies:
 
-## CSV schema reminder
+```bash
+python3.9 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-* Header **exactly**: `question,distribution,supports`
-* UTF-8; follow CSV quoting (double quotes inside a quoted cell are doubled).
-* Probabilities **≥ 0** and sum to **1.0 ± 1e-6**.
+## Configuration
 
----
+Main configuration file: `config.yaml`
 
-## FAQ
+Important fields:
+- `data.documents_path`: path to corpus JSONL.
+- `data.questions_path`: one or more question JSON files.
+- `data.embeddings_path`: NPZ file with `ids` and `embeddings` arrays (optional for dense retrieval).
+- `index.output_dir`: where index artifacts are written.
+- `run.output_csv`: submission output path.
+- `run.llm_model`, `run.embedding_model`: models used in runtime.
 
-**Can I use GPUs?**
-No. CPU-only.
+### Important note about default `questions_path`
 
-**Can I add libraries?**
-Yes, within course constraints. Start here, then add BM25 / FAISS / scikit-learn as needed.
+Current `config.yaml` includes:
+- `./data/dev/mini_dev.json` (exists)
+- `./data/test/test.json` (not in this repo)
 
-## Model Pricing and Usage Cap
+Either create `data/test/test.json` or remove that entry before running.
 
-This project uses **TogetherAI** for LLM inference.
+## Quick start (mini dataset)
 
-- **Model:** `qwen2.5-7b-instruct-turbo` (primary)  
-- **Pricing (posted on TogetherAI, Oct 2025):**
-  - Input: **$0.22 / 1M tokens**
-  - Output: **$0.28 / 1M tokens**
-  - **Blended cost:** (⅔ × input) + (⅓ × output) = **$0.24 / 1M tokens**
-- **Complies with the assignment cap:** must satisfy  
-  *(⅔ × input + ⅓ × output) < $0.30 per 1M tokens.*
+### 1) Build retrieval artifacts
 
-**Budget Limit:**  
-A total maximum spend of **$105** was configured for all TogetherAI usage.  
-Actual usage cost ~ **$3.00**, including full-document indexing and experiments.
+```bash
+python -m index.build --config config.yaml --api_key dummy_api
+```
+
+This creates sparse index artifacts in `artifacts/index/` and dense artifacts only if `data.embeddings_path` exists.
+
+### 2) Run the pipeline
+
+```bash
+python -m mas_survey.run --config config.yaml --api_key <YOUR_TOGETHER_API_KEY>
+```
+
+If no API key is provided, some components fall back to non-LLM behavior.
+
+### 3) Check output
+
+Default output:
+- `artifacts/submission_js.csv`
+
+## Evaluation
+
+### Local extrinsic evaluation
+
+```bash
+python eval_local.py --submission artifacts/submission_js.csv --ground data/dev/dev.json
+```
+
+This computes distribution and support metrics (including S_0.3 and MAP@100 style reporting).
+
+### Intrinsic evaluation (IR + classifier variants)
+
+```bash
+python run_intrinsic_eval.py --config config.yaml --api_key <YOUR_TOGETHER_API_KEY>
+```
+
+Optional probe-set arguments:
+
+```bash
+python run_intrinsic_eval.py \
+  --config config.yaml \
+  --api_key <YOUR_TOGETHER_API_KEY> \
+  --ir_probe_set data/ir_probe_set_15.jsonl \
+  --classifier_probe_set data/classifier_probe_set_15.jsonl
+```
+
+## Input/Output data formats
+
+### Documents (`*.jsonl`)
+
+Each line is a JSON object with at least:
+- `id` (required)
+
+Useful text fields used by indexing/retrieval:
+- `title`
+- `description`
+- `post_content`
+- `content`
+
+### Questions (`*.json`)
+
+A JSON object keyed by full question string, where each value contains:
+- `distribution` object with option labels as keys
+- optional `supports` list
+
+### Submission CSV requirements
+
+- Exact header: `question,distribution,supports`
+- `distribution` probabilities should be non-negative and sum to ~1.0
+- `supports` should be document IDs
+
+## Reproducibility notes
+
+- `seed` is set in `config.yaml`.
+- Retrieval and LLM outputs may still vary across runs depending on model behavior and external API responses.
+
+## Troubleshooting
+
+- `No questions loaded`: verify `data.questions_path` entries exist.
+- `Failed to open Whoosh index`: run build step first (`python -m index.build ...`).
+- Dense index not found: ensure `data.embeddings_path` points to a valid NPZ, or run sparse-only.
+- Together API errors: verify API key and model names.
+
+## Notes
+
+- This repo includes mini/dev data and experiment artifacts.
+- Large full-competition datasets should be kept out of git.
